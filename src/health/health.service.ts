@@ -12,11 +12,16 @@ import {
 } from "./deployment-metadata.service";
 import { HealthHysteresisService } from "./health-hysteresis.service";
 import { ClockSkewMonitorService } from "./clock-skew-monitor.service";
+import { ProcessPressureMonitorService } from "./process-pressure-monitor.service";
 import { ContractIdentityService } from "./contract-identity.service";
 import {
   DATABASE_POOL_REASONS,
   DatabasePoolMonitorService,
 } from "./database-pool-monitor.service";
+import {
+  DATABASE_MAINTENANCE_REASONS,
+  DatabaseMaintenanceMonitorService,
+} from "./database-maintenance-monitor.service";
 import {
   DependencyKind,
   DependencyResult,
@@ -80,6 +85,8 @@ export class HealthService {
   private readonly contractSuccessor?: ContractSuccessorService;
   private readonly migrationLease?: MigrationLeaseService;
   private readonly hysteresis?: HealthHysteresisService;
+  private readonly poolMonitor?: DatabasePoolMonitorService;
+  private readonly maintenanceMonitor?: DatabaseMaintenanceMonitorService;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -89,6 +96,7 @@ export class HealthService {
     @Optional() p5?: any,
     @Optional() private readonly clockSkew?: ClockSkewMonitorService,
     @Optional() private readonly contractIdentity?: ContractIdentityService,
+    @Optional() private readonly processPressure?: ProcessPressureMonitorService,
   ) {
     const rest = [p3, p4, p5].filter(Boolean);
     for (const item of rest) {
@@ -100,6 +108,14 @@ export class HealthService {
         this.contractSuccessor = item;
       } else if (typeof item.acquire === "function" || typeof item.release === "function") {
         this.migrationLease = item;
+      } else if (typeof item.sample === "function" && typeof item.blocksReadiness === "function") {
+        // Both DatabasePoolMonitorService and DatabaseMaintenanceMonitorService have
+        // sample() and blocksReadiness(). Distinguish by recordProbeOutcome (pool only)
+        if (typeof item.recordProbeOutcome === "function") {
+          this.poolMonitor = item;
+        } else {
+          this.maintenanceMonitor = item;
+        }
       }
     }
   }
@@ -172,6 +188,11 @@ export class HealthService {
     if (this.contractIdentity?.active) {
       requiredProbes.push(Promise.resolve(this.probeContractIdentity()));
     }
+    // Same reasoning: in-memory state, and a cached verdict could outlive the
+    // pressure it reflects. Only a stable reason code is reported publicly.
+    if (this.processPressure?.enabled) {
+      requiredProbes.push(Promise.resolve(this.probeProcessPressureReadiness()));
+    }
     const dependencies = await Promise.all(requiredProbes);
 
     // Pool saturation gates readiness only through its sustained-critical
@@ -188,6 +209,17 @@ export class HealthService {
     ) {
       const pool = await this.probePoolReadiness();
       if (pool) dependencies.push(pool);
+    }
+
+    // Database maintenance health gates readiness only through its
+    // sustained-critical latch. Sampled after the database probe succeeds.
+    // Not cached: the monitor rate-limits its own reads.
+    if (
+      this.maintenanceMonitor?.enabled &&
+      database?.status === DependencyStatus.OK
+    ) {
+      const maintenance = await this.probeMaintenanceReadiness();
+      if (maintenance) dependencies.push(maintenance);
     }
 
     const blocked = dependencies.some(
@@ -266,6 +298,7 @@ export class HealthService {
       ),
       Promise.resolve(this.probeClockSkewDiagnostics()),
       this.probePoolDiagnostics(),
+      this.probeMaintenanceDiagnostics(),
     );
     const dependencies = await Promise.all(diagProbes);
 
@@ -722,6 +755,85 @@ export class HealthService {
   }
 
   /**
+   * Readiness view of database maintenance health.
+   *
+   * Returns a dependency only while the monitor's sustained-critical latch
+   * is set — a single degraded sample never drains a replica from the load
+   * balancer. Absent otherwise, so readiness stays silent about maintenance
+   * until it actually blocks.
+   */
+  private async probeMaintenanceReadiness(): Promise<DependencyResult | null> {
+    const monitor = this.maintenanceMonitor;
+    if (!monitor || !monitor.enabled) return null;
+    const snapshot = await monitor.sample();
+    if (!monitor.blocksReadiness()) return null;
+    return {
+      name: "database_maintenance",
+      kind: DependencyKind.REQUIRED,
+      status: DependencyStatus.ERROR,
+      reason: DATABASE_MAINTENANCE_REASONS.bloatCritical,
+      durationMs: 0,
+      maintenance: snapshot,
+    };
+  }
+
+  /**
+   * Diagnostics view of database maintenance health: the full bounded snapshot —
+   * table bloat, vacuum/analyze age, dead tuples, thresholds, hysteresis state,
+   * and the runbook link. Numbers and stable codes only.
+   *
+   * REQUIRED only while the sustained-critical latch actually gates
+   * readiness, so the diagnostics verdict never disagrees with readiness
+   * about maintenance.
+   */
+  private async probeMaintenanceDiagnostics(): Promise<DependencyResult> {
+    const monitor = this.maintenanceMonitor;
+    if (!monitor || !monitor.enabled) {
+      return {
+        name: "database_maintenance",
+        kind: DependencyKind.OPTIONAL,
+        status: DependencyStatus.NOT_CONFIGURED,
+        reason: DATABASE_MAINTENANCE_REASONS.monitorAbsent,
+      };
+    }
+    const snapshot = await monitor.sample();
+    const blocking = monitor.blocksReadiness();
+    const base = {
+      name: "database_maintenance",
+      kind: blocking ? DependencyKind.REQUIRED : DependencyKind.OPTIONAL,
+      durationMs: 0,
+      maintenance: snapshot,
+    };
+    switch (snapshot.status) {
+      case "ok":
+        return { ...base, status: DependencyStatus.OK };
+      case "warning":
+        return {
+          ...base,
+          status: DependencyStatus.DEGRADED,
+          reason: DATABASE_MAINTENANCE_REASONS.bloatWarning,
+        };
+      case "critical":
+        return {
+          ...base,
+          status: blocking ? DependencyStatus.ERROR : DependencyStatus.DEGRADED,
+          reason: blocking
+            ? DATABASE_MAINTENANCE_REASONS.bloatCritical
+            : DATABASE_MAINTENANCE_REASONS.bloatCritical,
+        };
+      case "disabled":
+        return { ...base, status: DependencyStatus.DISABLED };
+      default:
+        return {
+          ...base,
+          status: DependencyStatus.DEGRADED,
+          reason:
+            snapshot.reason ?? DATABASE_MAINTENANCE_REASONS.metricsUnavailable,
+        };
+    }
+  }
+
+  /**
    * Diagnostics view of clock skew: the instantaneous classification, the
    * alert state and per-source outcome codes. Never a URL or response body.
    */
@@ -774,6 +886,62 @@ export class HealthService {
           reason: `clock_skew_unknown:${snapshot.reason ?? "no_samples"}`,
         };
     }
+  }
+
+  /**
+   * Public readiness view of process pressure: ok, or a single stable reason
+   * code. No delay, heap figure or threshold is included, so the unauthenticated
+   * probe discloses nothing about process internals.
+   */
+  private probeProcessPressureReadiness(): DependencyResult {
+    const blocked = this.processPressure?.blocksReadiness() ?? false;
+    return {
+      name: "process_pressure",
+      kind: DependencyKind.REQUIRED,
+      status: blocked ? DependencyStatus.ERROR : DependencyStatus.OK,
+      reason: blocked ? "process_pressure_degraded" : undefined,
+      durationMs: 0,
+    };
+  }
+
+  /** Authorized diagnostics view: adds the measurements and thresholds. */
+  private probeProcessPressureDiagnostics(): DependencyResult {
+    if (!this.processPressure) {
+      return {
+        name: "process_pressure",
+        kind: DependencyKind.OPTIONAL,
+        status: DependencyStatus.NOT_CONFIGURED,
+        reason: "process_pressure_monitor_absent",
+      };
+    }
+    if (!this.processPressure.enabled) {
+      return {
+        name: "process_pressure",
+        kind: DependencyKind.OPTIONAL,
+        status: DependencyStatus.DISABLED,
+      };
+    }
+
+    const snapshot = this.processPressure.snapshot();
+    // REQUIRED only while it actually gates readiness, so diagnostics and
+    // readiness can never disagree.
+    if (this.processPressure.blocksReadiness()) {
+      return {
+        name: "process_pressure",
+        kind: DependencyKind.REQUIRED,
+        status: DependencyStatus.ERROR,
+        reason: `process_pressure_degraded:${snapshot.reasons.join(",")}`,
+        durationMs: 0,
+        processPressure: snapshot,
+      };
+    }
+    return {
+      name: "process_pressure",
+      kind: DependencyKind.OPTIONAL,
+      status: DependencyStatus.OK,
+      durationMs: 0,
+      processPressure: snapshot,
+    };
   }
 
   private probeCircuitBreakers(): DependencyResult {

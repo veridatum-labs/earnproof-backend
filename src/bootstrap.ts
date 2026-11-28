@@ -10,6 +10,7 @@ import helmet from "helmet";
 import { GlobalExceptionFilter } from "./common/filters/global-exception.filter";
 import { RequestIdInterceptor } from "./common/interceptors/request-id.interceptor";
 import { RequestContextMiddleware } from "./common/logger/request-context.middleware";
+import { TraceContextMiddleware } from "./common/observability/trace-context.middleware";
 import {
   GLOBAL_BODY_LIMIT_BYTES,
   ROUTE_BODY_LIMITS,
@@ -29,6 +30,7 @@ import {
   requestContentTypeMiddleware,
   requestContentTypeRejectionReason,
 } from "./common/middleware/request-content-type.middleware";
+import { hostValidationMiddleware, type HostValidationConfig } from "./common/middleware/host-validation.middleware";
 import { METRIC_NAMES } from "./common/observability/metrics.catalog";
 import { MetricsRegistry } from "./common/observability/metrics.registry";
 
@@ -59,6 +61,8 @@ export interface AppConfiguration {
   readonly metrics?: MetricsRegistry;
   /** Explicitly trusted reverse-proxy hop count and peer CIDR ranges. */
   readonly clientIpPolicy?: ClientIpPolicy;
+  /** Host header and canonical origin validation (opt-in via configuration). */
+  readonly hostValidation?: HostValidationConfig;
 }
 
 export function configureApp(
@@ -70,14 +74,22 @@ export function configureApp(
     proxyHops: 0,
     trustedProxyCidrs: [],
   };
-  app
-    .getHttpAdapter()
-    .getInstance()
-    .set("trust proxy", createProxyTrustFunction(clientIpPolicy));
-  app.use(clientIpPolicyMiddleware(clientIpPolicy));
+app
+  .getHttpAdapter()
+  .getInstance()
+  .set("trust proxy", createProxyTrustFunction(clientIpPolicy));
+app.use(clientIpPolicyMiddleware(clientIpPolicy));
 
-  // ── Body limits ──────────────────────────────────────────────────────────
-  app.use(requestContentTypeMiddleware);
+// ── Host header and canonical origin validation ─────────────────────────
+// Rejects ambiguous, duplicate, malformed, or unallowlisted hosts before any
+// body parsing or routing work. Forwarded hosts are honored only from trusted
+// proxies. Opt-in via configuration.hostValidation.enabled.
+if (config.hostValidation) {
+  app.use(hostValidationMiddleware(config.hostValidation));
+}
+
+// ── Body limits ──────────────────────────────────────────────────────────
+app.use(requestContentTypeMiddleware);
   app.use(compressedRequestBodyMiddleware);
 
   // Mounted per prefix, longest first, then a global parser. body-parser skips
@@ -121,6 +133,11 @@ export function configureApp(
 
   // ── Request context middleware (must run after structural limits but before
   //    other middleware, to establish AsyncLocalStorage for request/user IDs).
+  // Trace context first, so the request context (and every log line) can carry
+  // the trace id and downstream work inherits the span.
+  app.use((req: any, res: any, next: any) =>
+    new TraceContextMiddleware().use(req, res, next),
+  );
   app.use((req: any, res: any, next: any) =>
     new RequestContextMiddleware().use(req, res, next),
   );

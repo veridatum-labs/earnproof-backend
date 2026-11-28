@@ -335,6 +335,7 @@ enum CredentialQuarantineState {
 }
 
 model User {
+  consentWithdrawals ConsentWithdrawal[]
   id                      String                 @id @default(cuid())
   walletAddress           String                 @unique
   walletHash              String                 @unique
@@ -375,6 +376,7 @@ model User {
   acceptedInvitations     OrganizationInvitation[] @relation("organizationInvitationsAccepted")
   declinedInvitations     OrganizationInvitation[] @relation("organizationInvitationsDeclined")
   revokedInvitations      OrganizationInvitation[] @relation("organizationInvitationsRevoked")
+  privacyRequests         PrivacyRequest[]
 
   @@index([walletHash])
   @@index([status])
@@ -872,6 +874,27 @@ model Payment {
   @@index([classification])
 }
 
+/// Tombstone recorded when a payment is deleted by retention or a privacy
+/// request, so a later Horizon sync cannot silently reingest the same payment.
+///
+/// Only a keyed commitment over (ownerId, accountId, paymentId) is stored —
+/// never the raw memo, wallet address, signature, amount, or any other deleted
+/// payment payload. The commitment is collision resistant and owner scoped, so
+/// account rotation or replay after retention deletion is blocked while the
+/// tombstone is active, and reingestion is only possible after `expiresAt` if
+/// policy permits.
+model PaymentDeletionTombstone {
+  id                       String   @id @default(cuid())
+  ownerId                  String
+  sourceIdentityCommitment String
+  reason                   String   @default("retention")
+  expiresAt                DateTime
+  createdAt                DateTime @default(now())
+
+  @@unique([ownerId, sourceIdentityCommitment])
+  @@index([ownerId, expiresAt])
+}
+
 /// One evaluation of a payment's eligibility under a versioned policy.
 /// Exactly one decision per payment is active; superseded decisions are kept
 /// for audit. Stores derived factors and reason codes only: never a memo,
@@ -949,6 +972,8 @@ model TrustedSource {
 }
 
 model Proof {
+  activationAcknowledgements ProofActivationAcknowledgement[]
+  activationProjection ProofActivationProjection?
   id                      String                  @id @default(cuid())
   userId                  String
   user                    User                    @relation(fields: [userId], references: [id])
@@ -1520,6 +1545,11 @@ model WebhookDelivery {
   redrivenAt        DateTime?
   redrivenBy        String?
   redriveReason     String?
+  /// W3C trace context of the span that created this delivery, forwarded as the
+  /// outbound `traceparent`/`tracestate` headers. Retries inherit it so every
+  /// attempt of one event belongs to one trace.
+  traceparent       String?               @db.VarChar(55)
+  tracestate        String?               @db.VarChar(512)
   createdAt         DateTime              @default(now())
 
   @@index([webhookId, createdAt])
@@ -1683,6 +1713,11 @@ model AnchoringIntent {
   /// intent. Null until a decision is made.
   decidedById          String?
   decidedAt            DateTime?
+  /// W3C trace context of the request that enqueued this intent, so the
+  /// worker's span is a child of it across the durable queue. Null when no
+  /// trace was active. Validated again on read; see common/observability.
+  traceparent          String?               @db.VarChar(55)
+  tracestate           String?               @db.VarChar(512)
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
@@ -2350,6 +2385,7 @@ model ConsentRecord {
 /// Signed proof disclosure consent receipts.
 /// Stores receipt metadata and cryptographic commitments without duplicating proof data.
 model DisclosureReceipt {
+  consentWithdrawal ConsentWithdrawal?
   id             String       @id @default(cuid())
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -4806,79 +4842,145 @@ model ContractEventApplied {
   @@index([streamKey, ledger])
 }
 
-
 // ---------------------------------------------------------------------------
-// Webhook payload commitment receipts (#446)
-// Deliberately relation-free (same rationale as WebhookDeliveryReceipt) to
-// avoid TypeScript recursive type stack overflows during `tsc --noEmit`.
+// Proof consent withdrawal lifecycle (#398)
 // ---------------------------------------------------------------------------
 
-model WebhookPayloadCommitmentReceipt {
-  id                String   @id @default(cuid())
-  organizationId    String
-  webhookId         String
-  eventId           String
-  lineageId         String
-  eventType         String
-  commitmentVersion String   @default("v1")
-  /// "sha256:<hex>" over canonical delivery metadata + canonical payload.
-  /// Deterministic across retries; never includes signing secrets.
-  commitmentHash    String
-  payloadSha256     String
-  payloadByteLength Int
-  /// Safe metadata only (no secrets, no raw sensitive payload fields).
-  canonicalMetadata Json
-  firstAttemptedAt  DateTime
-  lastAttemptedAt   DateTime
-  attemptCount      Int      @default(1)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+enum ConsentWithdrawalStatus {
+  /// Accepted locally; contract submission not yet confirmed.
+  PENDING
+  /// The withdrawal commitment is confirmed on the contract.
+  CONFIRMED
+  /// Retries were exhausted or the failure is permanent.
+  FAILED
+}
 
-  @@unique([organizationId, webhookId, lineageId])
-  @@index([organizationId, webhookId, createdAt])
-  @@index([organizationId, eventId])
-  @@index([commitmentHash])
+/// A subject's request to withdraw consent for one disclosure receipt.
+/// Withdrawal records a commitment on the contract; it never deletes the
+/// receipt, the proof, or any immutable ledger record.
+model ConsentWithdrawal {
+  id                   String                  @id @default(cuid())
+  subjectUserId        String
+  subject              User                    @relation(fields: [subjectUserId], references: [id])
+  disclosureReceiptId  String                  @unique
+  disclosureReceipt    DisclosureReceipt       @relation(fields: [disclosureReceiptId], references: [id])
+  organizationId       String
+  /// Client-supplied idempotency key, scoped to the subject.
+  idempotencyKey       String
+  /// SHA-256 of the canonical request, so a reused key with a different request is rejected.
+  requestFingerprint   String
+  /// SHA-256 commitment submitted to the contract; reveals no proof data.
+  withdrawalCommitment String
+  status               ConsentWithdrawalStatus @default(PENDING)
+  attemptCount         Int                     @default(0)
+  transactionHash      String?
+  /// Stable failure code only; never raw provider output.
+  failureCode          String?
+  requestedAt          DateTime                @default(now())
+  lastAttemptAt        DateTime?
+  confirmedAt          DateTime?
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  @@unique([subjectUserId, idempotencyKey])
+  @@index([status, lastAttemptAt])
 }
 
 // ---------------------------------------------------------------------------
-// Webhook endpoint ownership transfer workflow (#447)
-// Deliberately relation-free. `openWebhookKey` enforces at most one open
-// transfer per webhook at the database level.
+// Emergency pause acknowledgement projection (#400)
 // ---------------------------------------------------------------------------
 
-enum WebhookOwnershipTransferStatus {
-  PENDING_ACCEPTANCE
+enum PauseAcknowledgementActorRole {
+  GUARDIAN
+  OPERATOR
+  ADMIN
+}
+
+/// One indexed emergency-pause acknowledgement event. Holds only a hash
+/// commitment to the incident, never incident content. Acknowledgement carries
+/// no unpause authority.
+model PauseAcknowledgement {
+  id                 String                        @id @default(cuid())
+  network            String
+  contractId         String
+  /// Acknowledgement sequence reported by the contract.
+  sequence           BigInt
+  eventId            String
+  ledger             Int
+  actorRole          PauseAcknowledgementActorRole
+  scopes             String[]                      @default([])
+  /// 64-hex commitment to the private incident record.
+  incidentCommitment String
+  observedAt         DateTime                      @default(now())
+
+  @@unique([network, contractId, eventId])
+  @@index([network, contractId, sequence])
+}
+
+// ---------------------------------------------------------------------------
+// Contract decommission grace periods (#401)
+// ---------------------------------------------------------------------------
+
+enum ContractLifecyclePhase {
+  ACTIVE
+  GRACE
+  DECOMMISSIONED
+}
+
+/// Indexed successor/decommission state for a deployed contract.
+model ContractDecommissionState {
+  id                  String                 @id @default(cuid())
+  network             String
+  contractId          String
+  phase               ContractLifecyclePhase @default(ACTIVE)
+  graceStartsAt       DateTime?
+  graceEndsAt         DateTime?
+  /// Capabilities still permitted during the grace period.
+  allowedCapabilities String[]               @default([])
+  successorContractId String?
+  terminal            Boolean                @default(false)
+  observedLedger      BigInt
+  lastCheckedAt       DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@unique([network, contractId])
+  @@index([phase, graceEndsAt])
+}
+
+// ---------------------------------------------------------------------------
+// Proof activation acknowledgement evidence (#399)
+// ---------------------------------------------------------------------------
+
+enum ProofActivationAckStatus {
+  REQUIRED
   COMPLETED
-  CANCELLED
-  ROLLED_BACK
-  EXPIRED
 }
 
-model WebhookOwnershipTransfer {
-  id                   String                         @id @default(cuid())
-  webhookId            String
-  sourceOrganizationId String
-  targetOrganizationId String
-  initiatedById        String
-  acceptedById         String?
-  cancelledById        String?
-  status               WebhookOwnershipTransferStatus @default(PENDING_ACCEPTANCE)
-  /// Equals `webhookId` while PENDING_ACCEPTANCE, NULL once terminal.
-  openWebhookKey       String?                        @unique
-  /// Optimistic concurrency guard matching Webhook.revision at initiation.
-  expectedRevision     Int
-  previousPausedState  Boolean                        @default(false)
-  previousStatus       ResourceStatus                 @default(ACTIVE)
-  /// Non-secret keyId of the newly minted WebhookSecretVersion on completion.
-  rotatedKeyId         String?
-  expiresAt            DateTime
-  completedAt          DateTime?
-  cancelledAt          DateTime?
-  createdAt            DateTime                       @default(now())
-  updatedAt            DateTime                       @updatedAt
+/// Off-chain projection of one acknowledgement a delayed-activation proof needs.
+/// Evidence only: it never changes Proof.status.
+model ProofActivationAcknowledgement {
+  id              String                   @id @default(cuid())
+  proofId         String
+  proof           Proof                    @relation(fields: [proofId], references: [id], onDelete: Cascade)
+  requirementKey  String
+  requiredRole    String
+  status          ProofActivationAckStatus @default(REQUIRED)
+  requiredLedger  Int?
+  completedLedger Int?
+  completedAt     DateTime?
+  eventId         String?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
 
-  @@index([webhookId, createdAt])
-  @@index([sourceOrganizationId, status])
-  @@index([targetOrganizationId, status])
-  @@index([status, expiresAt])
+  @@unique([proofId, requirementKey])
+  @@index([proofId, status])
+}
+
+/// Freshness marker for a proof's activation acknowledgement projection.
+model ProofActivationProjection {
+  proofId          String   @id
+  proof            Proof    @relation(fields: [proofId], references: [id], onDelete: Cascade)
+  observedLedger   Int
+  lastReconciledAt DateTime
+  updatedAt        DateTime @updatedAt
 }
