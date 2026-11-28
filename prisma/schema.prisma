@@ -1449,6 +1449,9 @@ model Webhook {
   secretVersions     WebhookSecretVersion[]
   tlsProbes          WebhookTlsProbe[]
   verificationChallenges WebhookVerificationChallenge[]
+  revision            Int            @default(0)
+  deliveryPaused      Boolean        @default(false)
+  deliveryPauseReason String?        @db.VarChar(64)
 
   @@index([organizationId, status])
   @@index([organizationId, createdAt, id])
