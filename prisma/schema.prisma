@@ -376,6 +376,7 @@ model User {
   acceptedInvitations     OrganizationInvitation[] @relation("organizationInvitationsAccepted")
   declinedInvitations     OrganizationInvitation[] @relation("organizationInvitationsDeclined")
   revokedInvitations      OrganizationInvitation[] @relation("organizationInvitationsRevoked")
+  privacyRequests         PrivacyRequest[]
 
   @@index([walletHash])
   @@index([status])
