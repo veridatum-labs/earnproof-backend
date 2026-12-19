@@ -36,6 +36,7 @@ import { PrivacyModule } from "./privacy/privacy.module";
 import { ProofsModule } from "./proofs/proofs.module";
 import { SessionModule } from "./sessions/session.module";
 import { SchemaImportsModule } from "./schemas/schema-imports.module";
+import { ProofBatchImportsModule } from "./imports/proof-batch-imports.module";
 import { TrustedSourcesModule } from "./trusted-sources/trusted-sources.module";
 import { UsersModule } from "./users/users.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
@@ -83,6 +84,7 @@ import { SecurityModule } from "./security/security.module";
     SessionModule,
     CredentialsModule,
     SchemaImportsModule,
+    ProofBatchImportsModule,
     TrustedSourcesModule,
     UsersModule,
     JobsModule,

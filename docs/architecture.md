@@ -173,6 +173,23 @@ Upload and dry-run only ever write to the staging tables
 `apply`, and only when the caller's `reviewedHash` matches the dry run's
 `canonicalHash` exactly.
 
+### `imports` — [`src/imports/`](../src/imports/)
+
+Versioned, tenant-safe proof batch import validation and atomic execution gate.
+
+| | |
+|---|---|
+| **Public interface** | `POST /imports/proof-batches/dry-run`, `POST /imports/proof-batches/execute` |
+| **Owned tables** | None (reads `Organization`, `OrganizationMember`, `OrganizationQuotaUsage`, `SupportedAsset`, `Payment`, `Proof`; writes quota usage and redacted `AuditLog` on atomic commit) |
+| **Key files** | [`proof-batch-import.service.ts`](../src/imports/proof-batch-import.service.ts), [`proof-batch-import.controller.ts`](../src/imports/proof-batch-import.controller.ts), [`batch-import.validator.ts`](../src/common/validation/batch-import.validator.ts) ([details](proof-batch-imports.md)) |
+| **Must not depend on** | `webhooks`, `jobs` |
+
+Dry-run performs zero database mutations, never logs raw private rows, and
+returns deterministic findings with stable row references. Execution re-validates
+live against the pinned `reviewedBatchHash`, rejects stale state, replays, and
+concurrent executions with `409 Conflict`, and refuses invalid batches with
+`422 Unprocessable Entity` before any mutation.
+
 ### `issuers` — [`src/issuers/`](../src/issuers/)
 
 Trusted attestation sources and their on-chain registry mirror.

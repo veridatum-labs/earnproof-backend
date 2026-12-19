@@ -4984,3 +4984,35 @@ model ProofActivationProjection {
   lastReconciledAt DateTime
   updatedAt        DateTime @updatedAt
 }
+
+// ---------------------------------------------------------------------------
+// Resumable saved-query bookmarks (#504)
+// ---------------------------------------------------------------------------
+
+/// Expiring, user- and tenant-bound saved-query bookmark metadata.
+/// Stores normalized query parameters only — NEVER stores query result data.
+model SavedQueryBookmark {
+  id              String    @id @default(cuid())
+  contractVersion String    @default("saved-query-bookmark.v1") @db.VarChar(64)
+  keyVersion      Int       @default(0)
+  userId          String
+  tenantId        String?
+  network         String    @db.VarChar(64)
+  resource        String    @db.VarChar(64)
+  resourceVersion String    @db.VarChar(64)
+  queryDigest     String    @db.VarChar(64)
+  normalizedFilter Json
+  normalizedSort  Json
+  cursor          String?   @db.VarChar(1024)
+  oneTimeUse      Boolean   @default(false)
+  label           String?   @db.VarChar(120)
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([userId, expiresAt])
+  @@index([tenantId, resource, expiresAt])
+  @@index([queryDigest])
+}
