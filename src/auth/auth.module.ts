@@ -14,9 +14,15 @@ import { RecentAuthService } from "./recent-auth.service";
 import { RecentAuthGuard } from "../common/guards/recent-auth.guard";
 import { VersionedHashService } from "../common/crypto/versioned-hash.service";
 import { SessionRiskService } from "./session-risk.service";
+import { WalletSigningIntentController } from "./wallet-signing-intent.controller";
+import { WalletSigningIntentService } from "./wallet-signing-intent.service";
 
 @Module({
-  controllers: [AuthController, WalletRotationController],
+  controllers: [
+    AuthController,
+    WalletRotationController,
+    WalletSigningIntentController,
+  ],
   providers: [
     AuthService,
     AuthTokenService,
@@ -26,6 +32,7 @@ import { SessionRiskService } from "./session-risk.service";
     AuthGuard,
     CleanupJob,
     WalletRotationService,
+    WalletSigningIntentService,
     { provide: Clock, useClass: SystemClock },
     RecentAuthService,
     RecentAuthGuard,
@@ -41,6 +48,7 @@ import { SessionRiskService } from "./session-risk.service";
     RecentAuthGuard,
     VersionedHashService,
     SessionRiskService,
+    WalletSigningIntentService,
   ],
 })
 export class AuthModule {}
