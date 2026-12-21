@@ -6,6 +6,7 @@
 export * from "./contracts.types";
 export * from "./contracts.dto";
 export * from "./capability-bitmap.types";
+export * from "./indexing-lag-slo.types";
 export { ContractSuccessorService } from "./contract-successor.service";
 export { CapabilityBitmapService } from "./capability-bitmap.service";
 export { ContractsModule } from "./contracts.module";
