@@ -43,6 +43,7 @@ import { WebhooksModule } from "./webhooks/webhooks.module";
 import { SupportedAssetsModule } from "./supported-assets/supported-assets.module";
 import { GovernanceModule } from "./governance/governance.module";
 import { SupportAccessModule } from "./support-access/support-access.module";
+import { SupportModule } from "./support/support.module";
 import { ReconciliationModule } from "./reconciliation/reconciliation.module";
 import { DeploymentsModule } from "./deployments/deployments.module";
 import { NotificationsModule } from "./notifications/notifications.module";
@@ -93,6 +94,7 @@ import { SecurityModule } from "./security/security.module";
     SupportedAssetsModule,
     GovernanceModule,
     SupportAccessModule,
+    SupportModule,
     ReconciliationModule,
     DeploymentsModule,
     NotificationsModule,
