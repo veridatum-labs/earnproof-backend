@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isExactCorsOrigin } from "../common/http/cors-origin-policy";
 import { isValidCidr } from "../common/http/ip-address";
 import { DEPLOYMENT_MANIFEST_MAX_BYTES } from "./deployment-manifest";
+import { RELEASE_PROVENANCE_MAX_BYTES } from "../releases/release-provenance";
 
 /**
  * ──────────────────────────────────────────────────────────────────────────
@@ -497,6 +498,28 @@ const envSchema = z.object({
         `DEPLOYMENT_MANIFEST must not exceed ${DEPLOYMENT_MANIFEST_MAX_BYTES} characters`,
       ),
   ),
+
+  /**
+   * Release provenance metadata JSON (source revision, build workflow,
+   * artifact digest, signer, SBOM digest, deployment environment).
+   */
+  RELEASE_PROVENANCE_METADATA: optionalString(
+    z
+      .string()
+      .max(
+        RELEASE_PROVENANCE_MAX_BYTES,
+        `RELEASE_PROVENANCE_METADATA must not exceed ${RELEASE_PROVENANCE_MAX_BYTES} characters`,
+      ),
+  ),
+  RELEASE_PROVENANCE_SIGNING_SECRET: optionalString(z.string().min(16)),
+  RELEASE_PROVENANCE_SIGNING_PRIVATE_KEY: optionalString(z.string().min(32)),
+  RELEASE_PROVENANCE_SIGNING_PUBLIC_KEY: optionalString(z.string().min(32)),
+  RELEASE_PROVENANCE_SIGNING_KEY_ID: optionalString(z.string().min(1).max(128)),
+  RELEASE_PROVENANCE_MAX_AGE_SECONDS: z.coerce
+    .number()
+    .int("RELEASE_PROVENANCE_MAX_AGE_SECONDS must be an integer")
+    .positive("RELEASE_PROVENANCE_MAX_AGE_SECONDS must be positive")
+    .optional(),
 
   // ──────────────────────────────────────────────────────────────────────
   // EARNPROOF INTEGRATION (Optional, used when anchoring is enabled)

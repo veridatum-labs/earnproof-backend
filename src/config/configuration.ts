@@ -561,4 +561,14 @@ export const configuration = () => ({
       },
     },
   },
+  releaseProvenance: {
+    metadata: process.env.RELEASE_PROVENANCE_METADATA,
+    signingSecret: process.env.RELEASE_PROVENANCE_SIGNING_SECRET,
+    signingPrivateKey: process.env.RELEASE_PROVENANCE_SIGNING_PRIVATE_KEY,
+    signingPublicKey: process.env.RELEASE_PROVENANCE_SIGNING_PUBLIC_KEY,
+    keyId: process.env.RELEASE_PROVENANCE_SIGNING_KEY_ID ?? "release-signer-v1",
+    maxAgeSeconds: process.env.RELEASE_PROVENANCE_MAX_AGE_SECONDS
+      ? Number(process.env.RELEASE_PROVENANCE_MAX_AGE_SECONDS)
+      : undefined,
+  },
 });

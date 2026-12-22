@@ -27,6 +27,8 @@ import { ApiKeyGuard } from "../common/guards/api-key.guard";
 import { ScopesGuard } from "../common/guards/scopes.guard";
 import { HealthResponseDto } from "./dto/health-response.dto";
 import { DeploymentMetadataResponseDto } from "./dto/deployment-metadata.dto";
+import { ReleaseProvenanceEnvelopeDto } from "../releases/dto/release-provenance.dto";
+import { ReleaseProvenanceService } from "../releases/release-provenance.service";
 import {
   LivenessResponseDto,
   PublicReadinessResponseDto,
@@ -81,6 +83,7 @@ export class HealthController {
   constructor(
     private readonly health: HealthService,
     private readonly fingerprint: ConfigFingerprintService,
+    private readonly releaseProvenance?: ReleaseProvenanceService,
   ) {}
 
   /**
@@ -257,6 +260,59 @@ export class HealthController {
       // reason codes are published through readiness, not repeated here.
       throw new ServiceUnavailableException(
         "Deployment metadata is unavailable",
+      );
+    }
+
+    const etag = `"${state.envelope.integrity.digest}"`;
+    response.setHeader("ETag", etag);
+    response.setHeader("Cache-Control", DEPLOYMENT_METADATA_CACHE_CONTROL);
+
+    if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
+      response.status(HttpStatus.NOT_MODIFIED);
+      return undefined;
+    }
+
+    return state.envelope;
+  }
+
+  /**
+   * Signed release provenance metadata.
+   *
+   * Public, tenant-safe endpoint mirroring `/api/v1/releases/provenance` so
+   * health/deployment consumers can fetch signed release provenance alongside
+   * deployment metadata with ETag caching.
+   */
+  @ApiOperation({
+    summary: "Signed release provenance metadata",
+    description:
+      "Returns the immutable, cryptographically signed release provenance " +
+      "envelope for the running release, or 503 if absent or invalid.",
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: "Signed release provenance envelope.",
+    type: ReleaseProvenanceEnvelopeDto,
+  })
+  @ApiResponse({
+    status: HttpStatus.NOT_MODIFIED,
+    description: "Client already holds the current release provenance ETag.",
+  })
+  @ApiResponse({
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    description: "Release provenance metadata is unavailable.",
+    type: ApiErrorDto,
+  })
+  @Get("release-provenance")
+  @PublicRoute()
+  getReleaseProvenance(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): ReleaseProvenanceEnvelopeDto | undefined {
+    const state = this.releaseProvenance?.state();
+
+    if (!state || state.status !== "valid") {
+      throw new ServiceUnavailableException(
+        "Release provenance metadata is unavailable",
       );
     }
 
