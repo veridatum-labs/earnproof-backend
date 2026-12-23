@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { ApiKeysModule } from "../api-keys/api-keys.module";
 import { DatabaseModule } from "../database/database.module";
 import { ContractsModule } from "../contracts/contracts.module";
+import { ReleasesModule } from "../releases/releases.module";
 import { Clock, SystemClock } from "../common/time/clock";
 import { ClockSkewMonitorService } from "./clock-skew-monitor.service";
 import { SorobanRpcClient } from "../proofs/soroban/soroban-rpc.client";
@@ -17,7 +18,7 @@ import { ProtocolPauseService } from "./protocol-pause.service";
 import { CapabilitiesController } from "./capabilities.controller";
 
 @Module({
-  imports: [ApiKeysModule, DatabaseModule, ContractsModule],
+  imports: [ApiKeysModule, DatabaseModule, ContractsModule, ReleasesModule],
   controllers: [HealthController, ProtocolPauseController, CapabilitiesController],
   providers: [
     HealthService,

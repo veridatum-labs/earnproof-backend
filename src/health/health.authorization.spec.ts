@@ -29,6 +29,7 @@ describe("health endpoint authorization", () => {
       "getLiveness",
       "getReadiness",
       "getDeploymentMetadata",
+      "getReleaseProvenance",
     ])(
       "%s stays unauthenticated so orchestrators can poll it",
       (handler) => {
