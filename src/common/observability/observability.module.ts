@@ -1,6 +1,7 @@
 import { Global, Module, OnModuleInit } from "@nestjs/common";
 import { registerCoreMetrics } from "./metrics.catalog";
 import { MetricsRegistry } from "./metrics.registry";
+import { SupportDiagnosticsRecorder } from "./support-diagnostics.recorder";
 
 /**
  * Provides the metrics registry and registers the SLI catalog at boot.
@@ -16,8 +17,8 @@ import { MetricsRegistry } from "./metrics.registry";
  */
 @Global()
 @Module({
-  providers: [MetricsRegistry],
-  exports: [MetricsRegistry],
+  providers: [MetricsRegistry, SupportDiagnosticsRecorder],
+  exports: [MetricsRegistry, SupportDiagnosticsRecorder],
 })
 export class ObservabilityModule implements OnModuleInit {
   constructor(private readonly metrics: MetricsRegistry) {}
