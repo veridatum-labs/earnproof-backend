@@ -6,6 +6,8 @@ import { MetricRollupService } from "./metric-rollup.service";
 import { MetricRollupStore, PrismaMetricRollupStore } from "./metric-rollup.store";
 import { MetricsRollupController } from "./metrics-rollup.controller";
 import { DatabasePoolController } from "./database-pool.controller";
+import { ContractEventIndexingLagService } from "./contract-event-indexing-lag.service";
+import { ContractIndexingLagController } from "./contract-indexing-lag.controller";
 
 /**
  * Downsampled operational metrics (#330). `MetricsRegistry` comes from the
@@ -18,12 +20,17 @@ import { DatabasePoolController } from "./database-pool.controller";
  */
 @Module({
   imports: [AuthModule, HealthModule],
-  controllers: [MetricsRollupController, DatabasePoolController],
+  controllers: [
+    MetricsRollupController,
+    DatabasePoolController,
+    ContractIndexingLagController,
+  ],
   providers: [
     MetricRollupService,
+    ContractEventIndexingLagService,
     { provide: MetricRollupStore, useClass: PrismaMetricRollupStore },
     { provide: Clock, useClass: SystemClock },
   ],
-  exports: [MetricRollupService],
+  exports: [MetricRollupService, ContractEventIndexingLagService],
 })
 export class MetricsModule {}

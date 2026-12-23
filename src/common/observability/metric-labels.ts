@@ -147,6 +147,12 @@ export const ALLOWED_METRIC_LABELS = {
 
   /** Maintenance health status. */
   status: ["ok", "warning", "critical", "unknown", "disabled"],
+
+  /** Bounded Stellar network class for contract indexing lag metrics (#502). */
+  network: ["mainnet", "testnet", "futurenet", "local", "other"],
+
+  /** Contract event indexing lag SLO status (#502). */
+  slo_status: ["healthy", "degraded", "breached", "stale", "unknown"],
 } as const;
 
 export type MetricLabelName = keyof typeof ALLOWED_METRIC_LABELS;
